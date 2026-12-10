@@ -3,6 +3,8 @@ import { createMatch, deploy, enqueue, runRoomStep, step } from '../src/shared/g
 import { createRoom } from '../src/shared/game'
 import type { GameInput } from '../src/shared/types'
 import { allowIntent, canAddMember, hasOpenSocket, mayBindIdentity } from '../src/worker/limits'
+import { Room as DurableRoom } from '../src/worker/index'
+import type { DurableObjectState } from '@cloudflare/workers-types'
 
 const empty: GameInput[] = []
 
@@ -10,10 +12,10 @@ describe('game rules', () => {
   it('regenerates energy at the regular and overtime rates', () => {
     const state = createMatch(['a', 'b'])
     step(state, empty, 2)
-    expect(state.players.a.energy).toBeCloseTo(6 + 1 / 9)
+    expect(state.players.a.energy).toBeCloseTo(6)
     state.time = 120
     step(state, empty, 1)
-    expect(state.players.a.energy).toBeCloseTo(7 + 1 / 9)
+    expect(state.players.a.energy).toBeCloseTo(7)
   })
 
   it('rejects a card that costs more energy than the player has', () => {
@@ -198,4 +200,132 @@ describe('game rules', () => {
     step(state, empty, 10)
     expect(state.result?.winner).toBe('b')
   })
+
+  it('emits one tower fall event', () => {
+    const state = createMatch(['a', 'b'])
+    state.towers.find((tower) => tower.id === 'b-left')!.hp = 0
+    step(state, empty, 0.05)
+    expect(state.events.filter((event) => event.kind === 'towerFell')).toHaveLength(1)
+  })
+
+  it('emits no combat event when an Arrow Tower expires from decay', () => {
+    const state = createMatch(['a', 'b'])
+    state.units.push({ id: 7, owner: 'a', card: 'Arrow Tower', x: 3.5, y: 20, hp: 800, maxHp: 800, cooldown: 0, frozen: 0, lifetime: 0.01, air: false })
+    step(state, empty, 0.05)
+    expect(state.events).toEqual([])
+  })
+
+  it('scores only match participants and removes absent members before queue rotation', () => {
+    const room = createRoom('ABCD')
+    room.players = ['a', 'b', 'c'].map((id) => ({ id, name: id, token: id }))
+    room.scoreboard = Object.fromEntries(['a', 'b', 'c'].map((id) => [id, { wins: 0, crowns: 0, streak: 0, bestStreak: 0 }]))
+    room.presence = { a: true, b: true, c: false }
+    room.queue = ['a', 'b', 'c']
+    room.game = createMatch(['a', 'b'])
+    room.game.result = { winner: 'b', reason: 'keep' }
+    room.game.players.b.crowns = 2
+    runRoomStep(room, 5)
+    expect(room.scoreboard.c).toMatchObject({ wins: 0, crowns: 0, streak: 0 })
+    expect(room.queue).toEqual(['b', 'a'])
+  })
+
+  it('keeps ground multi-spawns and separation on walkable terrain', () => {
+    const state = createMatch(['a', 'b'])
+    state.players.a.energy = 10
+    deploy(state, 'a', 'Goblin Mob', 3.5, 17)
+    step(state, empty, 1)
+    expect(state.units).toHaveLength(4)
+    for (const unit of state.units) {
+      expect(unit.y < 15 || unit.y > 17 || [3.5, 14.5].some((bridge) => Math.abs(unit.x - bridge) <= 1)).toBe(true)
+    }
+  })
+
+  it('does not put a disconnected loser back in the next queue', () => {
+    const room = createRoom('ABCD')
+    room.players = ['a', 'b', 'c'].map((id) => ({ id, name: id, token: id }))
+    room.queue = ['a', 'b', 'c']
+    room.presence = { a: true, b: false, c: true }
+    room.game = createMatch(['a', 'b'])
+    room.game.result = { winner: 'a', reason: 'forfeit' }
+    runRoomStep(room, 5)
+    expect(room.queue).toEqual(['a', 'c'])
+    expect(room.countdown).toBe(3)
+  })
+
+  it('recovers a live match from its persisted checkpoint', async () => {
+    const checkpoint = createRoom('ABCD')
+    checkpoint.players = [{ id: 'a', name: 'Ash', token: 'ta' }, { id: 'b', name: 'Briar', token: 'tb' }]
+    checkpoint.presence = { a: true, b: true }
+    checkpoint.queue = ['a', 'b']
+    checkpoint.game = createMatch(['a', 'b'])
+    checkpoint.game.tick = 39
+    checkpoint.game.time = 1.95
+    checkpoint.game.units.push({ id: 8, owner: 'a', card: 'Squire', x: 4, y: 20, hp: 300, maxHp: 420, cooldown: 0, frozen: 0, lifetime: 0, air: false })
+    const storage = fakeStorage(checkpoint)
+    const room = new DurableRoom(fakeState(storage) as never, {} as never)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(room.room.game?.tick).toBe(39)
+    expect(room.room.game?.time).toBe(1.95)
+    expect(room.room.game?.units[0]?.hp).toBe(300)
+  })
+
+  it('requeues a returning member and ignores a duplicate bound join', async () => {
+    const checkpoint = createRoom('ABCD')
+    checkpoint.players = [{ id: 'a', name: 'Ash', token: 'ta' }]
+    checkpoint.presence = { a: false }
+    checkpoint.presenceSince = { a: Date.now() }
+    const storage = fakeStorage(checkpoint)
+    const room = new DurableRoom(fakeState(storage) as never, {} as never)
+    await Promise.resolve(); await Promise.resolve()
+    const messages: string[] = []
+    const socket = { send: (message: string) => messages.push(message), close: () => undefined } as unknown as WebSocket
+    const join = JSON.stringify({ type: 'join', name: 'Ash', token: 'ta' })
+    await room.message(socket, join)
+    expect(room.room.queue).toContain('a')
+    expect(room.room.presence.a).toBe(true)
+    const writesAfterJoin = storage.writes
+    const messagesAfterJoin = messages.length
+    for (let i = 0; i < 10; i++) await room.message(socket, join)
+    expect(storage.writes).toBe(writesAfterJoin)
+    expect(messages.length).toBe(messagesAfterJoin)
+    expect(room.joinTimes.get(socket)?.length).toBeLessThanOrEqual(4)
+  })
+
+  it('clears a finished match when its expired member is removed', async () => {
+    const checkpoint = createRoom('ABCD')
+    checkpoint.players = [{ id: 'a', name: 'Ash', token: 'ta' }, { id: 'b', name: 'Briar', token: 'tb' }]
+    checkpoint.presence = { a: false, b: false }
+    checkpoint.presenceSince = { a: Date.now() - 130_000, b: Date.now() }
+    checkpoint.queue = ['a', 'b']
+    checkpoint.game = createMatch(['a', 'b'])
+    checkpoint.game.result = { winner: 'a', reason: 'forfeit' }
+    const storage = fakeStorage(checkpoint)
+    const room = new DurableRoom(fakeState(storage) as never, {} as never)
+    await Promise.resolve(); await Promise.resolve()
+    await room.tick()
+    expect(room.room.players.map((player) => player.id)).toEqual(['b'])
+    expect(room.room.game).toBeNull()
+    expect(room.room.queue).toEqual([])
+  })
+
+  it('schedules member expiry after a finished game instead of its old forfeit deadline', async () => {
+    const checkpoint = createRoom('ABCD')
+    checkpoint.players = [{ id: 'a', name: 'Ash', token: 'ta' }, { id: 'b', name: 'Briar', token: 'tb' }]
+    checkpoint.presence = { a: false, b: false }
+    checkpoint.presenceSince = { a: Date.now() - 20_000, b: Date.now() - 20_000 }
+    checkpoint.game = createMatch(['a', 'b'])
+    checkpoint.game.result = { winner: 'b', reason: 'forfeit' }
+    const room = new DurableRoom(fakeState(fakeStorage(checkpoint)) as never, {} as never)
+    await Promise.resolve(); await Promise.resolve()
+    expect(room.nextIdleAlarm()).toBeGreaterThan(Date.now() + 90_000)
+  })
 })
+
+function fakeStorage(checkpoint: ReturnType<typeof createRoom>): { writes: number; get: (key: string) => Promise<ReturnType<typeof createRoom>>; put: () => Promise<void>; setAlarm: () => Promise<void> } {
+  return { writes: 0, get: async () => checkpoint, put: async function () { this.writes++ }, setAlarm: async () => undefined }
+}
+
+function fakeState(storage: ReturnType<typeof fakeStorage>): DurableObjectState {
+  return { storage, blockConcurrencyWhile: async (callback: () => Promise<void>) => callback() } as unknown as DurableObjectState
+}

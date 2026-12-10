@@ -38,8 +38,10 @@ export class Room {
   inputs: GameInput[] = []
   emoteTimes = new Map<string, number>()
   playTimes = new Map<string, number[]>()
+  joinTimes = new WeakMap<WebSocket, number[]>()
   disconnectedAt = new Map<string, number>()
   fast = false
+  lastCheckpointAt = Date.now()
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state; this.env = env; this.room = createRoom('ROOM')
@@ -48,6 +50,7 @@ export class Room {
       this.room.presence ??= {}
       this.room.presenceSince ??= {}
       this.room.scoreboard ??= {}
+      if (this.room.game) this.room.game.events = []
       for (const player of this.room.players) this.room.scoreboard[player.id] ??= { wins: 0, crowns: 0, streak: 0, bestStreak: 0 }
       for (const player of this.room.players) {
         this.room.presence[player.id] = false
@@ -80,7 +83,11 @@ export class Room {
     if (message.type === 'join' && typeof message.name === 'string' && typeof message.token === 'string') {
       const bound = this.sockets.get(socket)
       if (!mayBindIdentity(bound?.token, message.token)) { socket.close(1008, 'Socket already joined'); return }
+      const attempts = allowIntent(Date.now(), this.joinTimes.get(socket) ?? [], 4)
+      if (!attempts) return
+      this.joinTimes.set(socket, attempts)
       const token = message.token
+      if (bound?.token === token) return
       let player = this.room.players.find((p) => p.token === token)
       if (!player) {
         if (!canAddMember(this.room.players.length)) { socket.close(1008, 'Room is full'); return }
@@ -90,6 +97,7 @@ export class Room {
         this.room.scoreboard[id] = { wins: 0, crowns: 0, streak: 0, bestStreak: 0 }
       }
       this.sockets.set(socket, player)
+      if (!this.room.queue.includes(player.id)) this.room.queue.push(player.id)
       this.room.presence[player.id] = true
       delete this.room.presenceSince[player.id]
       this.disconnectedAt.delete(player.id)
@@ -148,6 +156,10 @@ export class Room {
         this.room.queue = this.room.queue.filter((queued) => queued !== id)
         delete this.room.presence[id]; delete this.room.presenceSince[id]; delete this.room.scoreboard[id]
       }
+      this.room.queue = this.room.queue.filter((id) => this.room.players.some((player) => player.id === id) && this.room.presence[id] === true)
+      if (expired.some((id) => this.room.game?.result && this.room.game.playerOrder.includes(id))) {
+        this.room.game = null; this.room.resultTime = 0; this.room.countdown = 0
+      }
       if (expired.length || resultBefore !== this.room.game?.result || recordedBefore !== this.room.recordedResult) await this.persist()
       const nextExpiry = this.nextIdleAlarm()
       if (Number.isFinite(nextExpiry)) await this.state.storage.setAlarm(nextExpiry)
@@ -156,6 +168,7 @@ export class Room {
     }
     const dt = this.fast ? TICK_SECONDS * 4 : TICK_SECONDS
     const oldGame = this.room.game
+    const oldResult = oldGame?.result ? { ...oldGame.result } : null
     const oldTick = oldGame?.tick
     const oldRecorded = this.room.recordedResult
     if (this.room.game && !this.room.game.result) step(this.room.game, this.inputs.splice(0), dt)
@@ -168,10 +181,12 @@ export class Room {
       delete this.room.presenceSince[id]
       delete this.room.scoreboard[id]
       this.disconnectedAt.delete(id)
+      if (this.room.game?.result && this.room.game.playerOrder.includes(id)) { this.room.game = null; this.room.resultTime = 0; this.room.countdown = 0 }
       await this.persist()
     }
     for (const emote of this.room.emotes) if (Date.now() - emote.time > 2400) this.room.emotes.splice(this.room.emotes.indexOf(emote), 1)
-    if (this.room.game !== oldGame || (this.room.game && oldTick !== undefined && this.room.game.tick === 0) || oldRecorded !== this.room.recordedResult) await this.persist()
+    const resultChanged = JSON.stringify(oldResult) !== JSON.stringify(this.room.game?.result ?? null) || oldRecorded !== this.room.recordedResult
+    if (this.room.game !== oldGame || (this.room.game && oldTick !== undefined && this.room.game.tick === 0) || resultChanged || (this.room.game && Date.now() - this.lastCheckpointAt >= 2000)) await this.persist()
     await this.state.storage.setAlarm(Date.now() + 50)
     this.broadcast()
   }
@@ -180,13 +195,13 @@ export class Room {
 
   nextIdleAlarm(): number {
     const expirations = Object.entries(this.room.presenceSince).map(([id, since]) => {
-      const grace = this.room.game?.playerOrder.includes(id) && this.room.game.disconnected[id] !== null ? since + 10_000 : Infinity
+      const grace = this.room.game && !this.room.game.result && this.room.game.playerOrder.includes(id) && this.room.game.disconnected[id] !== null ? since + 10_000 : Infinity
       return Math.min(since + 120_000, grace)
     })
     return Math.min(...expirations, Infinity)
   }
 
-  async persist(): Promise<void> { await this.state.storage.put('room', this.room) }
+  async persist(): Promise<void> { await this.state.storage.put('room', this.room); this.lastCheckpointAt = Date.now() }
 
   broadcast(): void {
     const payload = JSON.stringify({ type: 'state', room: this.publicRoom() })

@@ -35,17 +35,17 @@ Logical grid 18 wide by 32 tall (tiles). Each player sees their own side at the 
 
 | Tower | HP | Range | Damage | Hit speed | Targets |
 |---|---|---|---|---|---|
-| Side tower | 600 | 7 | 40 | 0.8 s | air + ground |
-| Keep | 2400 | 7 | 50 | 1.0 s | air + ground |
+| Side tower | 600 | 5.5 | 24 | 1.1 s | air + ground |
+| Keep | 2200 | 5.5 | 32 | 1.3 s | air + ground |
 
 ## Cards
 
 | Card | Emoji | Cost | Type | HP | Damage | Hit speed | Range | Speed (tiles/s) | Targets | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Shieldwall Brute | 🛡️ | 5 | ground troop | 1800 | 120 | 1.5 s | melee (1) | 0.8 | buildings only | slow tank |
+| Shieldwall Brute | 🛡️ | 5 | ground troop | 1800 | 120 | 1.5 s | melee (1) | 1.0 | buildings only | slow tank |
 | Squire | 🗡️ | 2 | ground troop | 420 | 75 | 1.1 s | melee (1) | 1.2 | ground | cheap fighter |
-| Goblin Mob | 👺 | 3 | 4 ground troops | 110 each | 40 | 1.0 s | melee (0.8) | 1.6 | ground | spawn in a small square |
-| Longbow | 🏹 | 3 | ground troop | 300 | 70 | 1.2 s | 5.5 | 1.0 | air + ground | |
+| Goblin Mob | 👺 | 3 | 4 ground troops | 110 each | 40 | 1.0 s | melee (0.8) | 1.2 | ground | spawn in a small square |
+| Longbow | 🏹 | 3 | ground troop | 300 | 70 | 1.2 s | 5.5 | 1.1 | air + ground | |
 | Wyvern | 🐉 | 4 | air troop | 650 | 90 | 1.4 s | 2.5 | 1.2 | air + ground | flies over river |
 | Fireball | 🔥 | 4 | spell | | 300 (100 to towers) | | radius 2.5 | travels 0.8 s from your keep | all in radius | |
 | Frost Nova | ❄️ | 3 | spell | | 60 | | radius 3 | instant | all in radius | freezes for 2 s |
