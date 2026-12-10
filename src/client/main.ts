@@ -172,7 +172,7 @@ function resultMarkup(game: NonNullable<RoomState['game']>, state: RoomState): s
   const bottom = playerId && order.includes(playerId) && order[1] === playerId ? order[1] : order[0]
   const champ = order.find((id) => id !== bottom)!
   const other = bottom
-  const nextQueue = enqueue(state.queue, game, winner)
+  const nextQueue = enqueue(state.queue.filter((id) => state.presence[id] !== false), game, winner)
   const next = nextQueue.slice(0, 2).map((id) => escapeHtml(state.players.find((p) => p.id === id)?.name ?? 'Player'))
   const crownSlots = [0, 1, 2].map((i) => `<i class="${(game.players[winner ?? champ].crowns > i) ? 'filled' : ''}">♛</i>`).join('')
   const streak = winner ? state.scoreboard[winner]?.streak ?? 0 : 0
