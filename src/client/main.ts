@@ -1,5 +1,6 @@
 import { ARENA, CARDS, STARTING_DECK } from '../shared/constants'
-import { canDeploy } from '../shared/game'
+import { canDeploy, deploy } from '../shared/game'
+import { createSiegeGame, isLevelUnlocked, SIEGE_LEVELS, siegeStep, starsForResult } from '../shared/levels'
 import type { CardName, RoomState } from '../shared/types'
 import './style.css'
 
@@ -17,11 +18,18 @@ let ghost = { x: 9, y: 24 }
 let socket: WebSocket | null = null
 let currentCode = pathCode ?? ''
 let roleName = localStorage.getItem('keepbreaker-name') ?? ''
+let siegeGame: RoomState['game'] = null
+let siegeLevel = SIEGE_LEVELS[0]
+let siegeTimer = 0
+let energySpent = 0
+let siegeStars: number[] = []
+let siegeResultStars = 0
 const params = new URLSearchParams(location.search)
 const fast = params.get('fast') === '1'
 
 function landing(): void {
-  app.innerHTML = `<main class="entry"><div class="brand">♜ <span>KEEPBREAKER</span></div><p class="tag">Hold the river. Break the keep.</p><label>Nickname<input id="nickname" maxlength="16" placeholder="Your name" value="${escapeHtml(roleName)}" autocomplete="nickname"></label><button class="primary" id="create">Create room</button><div class="join"><input id="code" maxlength="4" placeholder="ROOM CODE" value="${pathCode ?? ''}" aria-label="Room code"><button id="join">Join room</button></div><p class="micro">1v1 lane battles · friends spectate and queue</p></main>`
+  app.innerHTML = `<main class="entry"><div class="brand">♜ <span>KEEPBREAKER</span></div><p class="tag">Hold the river. Break the keep.</p><label>Nickname<input id="nickname" maxlength="16" placeholder="Your name" value="${escapeHtml(roleName)}" autocomplete="nickname"></label><button class="primary" id="create">Create room</button><div class="join"><input id="code" maxlength="4" placeholder="ROOM CODE" value="${pathCode ?? ''}" aria-label="Room code"><button id="join">Join room</button></div><button class="siege-entry" id="siege">Siege levels</button><p class="micro">1v1 lane battles · friends spectate and queue</p></main>`
+  app.querySelector('#siege')!.addEventListener('click', () => { siegeStars = readSiegeStars(); renderSiegeSelect() })
   app.querySelector('#create')!.addEventListener('click', async () => {
     readName()
     const response = await fetch('/api/rooms', { method: 'POST' })
@@ -111,7 +119,111 @@ function interpolatedGame(game: RoomState['game']): RoomState['game'] {
   }) }
 }
 
-function draw(game: RoomState['game'], flip: boolean, active: boolean): void {
+function readSiegeStars(): number[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem('keepbreaker-siege-stars') ?? '[]')
+    return Array.isArray(value) ? SIEGE_LEVELS.map((_, index) => typeof value[index] === 'number' ? Math.max(0, Math.min(3, value[index])) : 0) : SIEGE_LEVELS.map(() => 0)
+  } catch { return SIEGE_LEVELS.map(() => 0) }
+}
+
+function saveSiegeStars(): void {
+  try { localStorage.setItem('keepbreaker-siege-stars', JSON.stringify(siegeStars)) } catch { /* Keep the run playable when storage is disabled. */ }
+}
+
+function renderSiegeSelect(): void {
+  app.innerHTML = `<main class="siege-select"><header><button class="back" id="back">← Back</button><div class="brand small">♜ <span>SIEGE</span></div><span></span></header><h1>Choose your battle</h1><p class="siege-sub">Break the enemy keep. Earn up to three stars.</p><div class="level-list">${SIEGE_LEVELS.map((level, index) => {
+    const unlocked = isLevelUnlocked(level.id, siegeStars)
+    const stars = siegeStars[index] ?? 0
+    return `<button class="level-card ${unlocked ? '' : 'locked'}" data-level="${level.id}" ${unlocked ? '' : 'disabled'}><span class="level-num">${String(level.id).padStart(2, '0')}</span><span class="level-copy"><b>${level.name}</b><small>${level.timeLimit}s · ${unlocked ? level.enemy.name : 'Locked'}</small></span><span class="level-stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</span></button>`
+  }).join('')}</div></main>`
+  app.querySelector('#back')!.addEventListener('click', landing)
+  app.querySelectorAll<HTMLButtonElement>('[data-level]').forEach((button) => button.addEventListener('click', () => {
+    const level = SIEGE_LEVELS.find((item) => item.id === Number(button.dataset.level))
+    if (level) showSiegeBriefing(level)
+  }))
+}
+
+function showSiegeBriefing(level: typeof siegeLevel): void {
+  siegeLevel = level
+  app.innerHTML = `<main class="briefing"><button class="back" id="back">← Levels</button><div class="brief-icon">⚔️</div><p class="eyebrow">SIEGE ${String(level.id).padStart(2, '0')}</p><h1>${level.name}</h1><p class="siege-sub">Break ${escapeHtml(level.enemy.name)}'s keep in ${level.timeLimit} seconds.</p><div class="goals"><b>Bonus stars</b>${level.goals.map((goal) => `<p>☆ ${goal.label}</p>`).join('')}<p>★ Destroy the keep before time runs out</p></div><button class="primary" id="start">Start siege</button></main>`
+  app.querySelector('#back')!.addEventListener('click', renderSiegeSelect)
+  app.querySelector('#start')!.addEventListener('click', () => startSiege(level))
+}
+
+function startSiege(level: typeof siegeLevel): void {
+  siegeLevel = level
+  siegeGame = createSiegeGame(level)
+  siegeTimer = performance.now()
+  energySpent = 0
+  selected = null
+  renderSiegeGame()
+  const timer = window.setInterval(() => {
+    if (!siegeGame || location.pathname !== '/siege') { window.clearInterval(timer); return }
+    const now = performance.now(), dt = Math.min(.2, (now - siegeTimer) / 1000)
+    siegeTimer = now
+    siegeStep(siegeGame, siegeLevel, dt)
+    siegePaint()
+    if (siegeGame.result) {
+      window.clearInterval(timer)
+      const earned = starsForResult(siegeLevel, siegeGame, energySpent)
+      const index = siegeLevel.id - 1
+      siegeStars[index] = Math.max(siegeStars[index] ?? 0, earned)
+      saveSiegeStars()
+      showSiegeResult()
+    }
+  }, 50)
+}
+
+function renderSiegeGame(): void {
+  history.pushState({}, '', '/siege')
+  app.innerHTML = `<main class="game siege-game"><header><button class="back" id="levels">← Levels</button><div class="brand small">♜ <span>${siegeLevel.name}</span></div><span class="siege-clock" id="siege-clock"></span></header><section class="arena"><canvas id="board" width="720" height="1280"></canvas><div class="hud" id="hud"></div></section><div class="energy"><span>ENERGY</span><div class="energy-track"><i id="energyfill"></i></div><strong id="energylabel"></strong></div><section class="cards" id="cards"></section><section class="next" id="next"></section></main>`
+  app.querySelector('#levels')!.addEventListener('click', () => { siegeGame = null; renderSiegeSelect() })
+  const canvas = app.querySelector<HTMLCanvasElement>('#board')!
+  canvas.addEventListener('pointermove', (event) => {
+    const rect = canvas.getBoundingClientRect()
+    ghost = { x: (event.clientX - rect.left) / rect.width * ARENA.width, y: (event.clientY - rect.top) / rect.height * ARENA.height }
+  })
+  canvas.addEventListener('pointerdown', (event) => {
+    const rect = canvas.getBoundingClientRect()
+    ghost = { x: (event.clientX - rect.left) / rect.width * ARENA.width, y: (event.clientY - rect.top) / rect.height * ARENA.height }
+    if (!selected || !siegeGame || !canDeploy(siegeGame, 'hero', selected, ghost.x, ghost.y)) return
+    if (deploy(siegeGame, 'hero', selected, ghost.x, ghost.y)) { energySpent += CARDS[selected].cost; selected = null; siegePaint() }
+  })
+  siegePaint()
+}
+
+function siegePaint(): void {
+  if (!siegeGame) return
+  const player = siegeGame.players.hero
+  const remaining = Math.max(0, siegeLevel.timeLimit - siegeGame.time)
+  app.querySelector('#siege-clock')!.textContent = `${Math.floor(remaining / 60)}:${String(Math.floor(remaining % 60)).padStart(2, '0')}`
+  app.querySelector('#energyfill')!.setAttribute('style', `width:${player.energy * 10}%`)
+  app.querySelector('#energylabel')!.textContent = `${player.energy.toFixed(1)} / 10`
+  const cards = app.querySelector<HTMLElement>('#cards')!
+  const markup = player.hand.map((card) => `<button class="card ${selected === card ? 'chosen' : ''}" data-card="${card}"><span class="face">${CARDS[card].emoji}</span><span class="cardname">${card}</span><span class="cost">${CARDS[card].cost}</span></button>`).join('')
+  if (cards.innerHTML !== markup) {
+    cards.innerHTML = markup
+    cards.querySelectorAll<HTMLButtonElement>('.card').forEach((button) => button.addEventListener('click', () => { selected = button.dataset.card as CardName; siegePaint() }))
+  }
+  app.querySelector('#next')!.innerHTML = `<span>VS ${escapeHtml(siegeLevel.enemy.name)}</span><b>${selected ? 'Tap your side to deploy' : `${siegeGame.units.length} troops on the field`}</b>`
+  draw(siegeGame, false, true, true)
+}
+
+function showSiegeResult(): void {
+  if (!siegeGame) return
+  siegeResultStars = starsForResult(siegeLevel, siegeGame, energySpent)
+  const won = siegeResultStars > 0
+  app.innerHTML = `<main class="siege-result"><div class="result-icon">${won ? '🏰' : '🛡️'}</div><p class="eyebrow">${won ? 'KEEP DESTROYED' : 'SIEGE ENDED'}</p><h1>${won ? 'Victory!' : 'The keep stands'}</h1><div class="earned-stars">${[1, 2, 3].map((star) => `<span class="${star <= siegeResultStars ? 'earned' : ''}" style="--i:${star}">★</span>`).join('')}</div><p class="siege-sub">${siegeResultStars} of 3 stars earned</p><div class="result-actions"><button class="primary" id="retry">Retry</button><button id="next">${siegeLevel.id < SIEGE_LEVELS.length ? 'Next' : 'Levels'}</button></div></main>`
+  app.querySelector('#retry')!.addEventListener('click', () => showSiegeBriefing(siegeLevel))
+  app.querySelector('#next')!.addEventListener('click', () => {
+    const next = SIEGE_LEVELS[siegeLevel.id]
+    siegeGame = null
+    if (next && isLevelUnlocked(next.id, siegeStars)) showSiegeBriefing(next)
+    else renderSiegeSelect()
+  })
+}
+
+function draw(game: RoomState['game'], flip: boolean, active: boolean, siege = false): void {
   const canvas = app.querySelector<HTMLCanvasElement>('#board')!, ctx = canvas.getContext('2d')!
   const w = canvas.width, h = canvas.height, sx = w / 18, sy = h / 32
   ctx.clearRect(0, 0, w, h)
@@ -147,7 +259,7 @@ function draw(game: RoomState['game'], flip: boolean, active: boolean): void {
   }
   if (selected && active) {
     const y = flip ? ARENA.height - ghost.y : ghost.y
-    const valid = room?.game && playerId ? canDeploy(room.game, playerId, selected, ghost.x, ghost.y) : false
+    const valid = siege && siegeGame ? canDeploy(siegeGame, 'hero', selected, ghost.x, ghost.y) : room?.game && playerId ? canDeploy(room.game, playerId, selected, ghost.x, ghost.y) : false
     ctx.fillStyle = valid ? '#faf1ad99' : '#ee726699'; ctx.font = '34px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('👻', ghost.x * sx, y * sy + 10)
   }
 }

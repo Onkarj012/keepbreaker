@@ -12,6 +12,7 @@ button { color: inherit; cursor: pointer; }
 .entry input { margin-top: 8px; display: block; width: 100%; padding: 15px 14px; border: 1px solid #425347; border-radius: 12px; color: #fff5de; background: #18251d; outline: none; }
 .entry input:focus { border-color: #e5bf64; }
 .primary, .join button { border: 0; border-radius: 12px; padding: 15px; font-weight: 800; background: linear-gradient(#eed27e,#d6ab50); color: #2a2417; box-shadow: 0 4px #806637; }
+.siege-entry { border: 1px solid #66764d; border-radius: 12px; padding: 13px; font-weight: 800; color: #e5d898; background: #203328; }
 .join { display: flex; gap: 9px; }
 .join input { margin: 0; text-transform: uppercase; letter-spacing: .18em; }
 .join button { white-space: nowrap; }
@@ -54,3 +55,37 @@ button { color: inherit; cursor: pointer; }
 .lobby small { color: #88a18d; }
 #toast { position: absolute; bottom: 18%; left: 50%; transform: translateX(-50%); color: #f5dc8d; font-size: 12px; }
 @media (max-height: 700px) { .cards .card { height: 82px; } .game { gap: 3px; } .lobby { min-height: 46px; } }
+.siege-select, .briefing, .siege-result { width: min(100% - 32px, 420px); height: 100%; margin: auto; padding: max(env(safe-area-inset-top), 18px) 0 max(env(safe-area-inset-bottom), 18px); display: flex; flex-direction: column; }
+.siege-select header { display: flex; align-items: center; justify-content: space-between; }
+.siege-select h1, .briefing h1, .siege-result h1 { margin: 34px 0 4px; font-size: 30px; letter-spacing: -.04em; }
+.siege-sub { color: #9eae9d; margin: 0; font-size: 13px; line-height: 1.5; }
+.back { border: 1px solid #425347; border-radius: 9px; padding: 8px 11px; color: #c3cfbd; background: #1a281f; font-size: 12px; }
+.level-list { display: flex; flex-direction: column; gap: 10px; margin-top: 28px; }
+.level-card { display: flex; align-items: center; gap: 13px; min-height: 72px; text-align: left; padding: 12px; border: 1px solid #526347; border-radius: 13px; color: #f1eadb; background: linear-gradient(135deg,#26392c,#19251d); }
+.level-card:disabled { opacity: .48; }
+.level-num { color: #dfc271; font-size: 12px; font-weight: 900; letter-spacing: .1em; }
+.level-copy { display: flex; flex: 1; flex-direction: column; gap: 5px; }
+.level-copy b { font-size: 14px; }
+.level-copy small { font-size: 11px; color: #99aa99; }
+.level-stars { color: #f2d16f; letter-spacing: .08em; font-size: 16px; white-space: nowrap; }
+.briefing { justify-content: center; }
+.briefing .back { align-self: flex-start; position: absolute; top: max(env(safe-area-inset-top), 18px); }
+.brief-icon { font-size: 62px; margin-top: 14px; }
+.eyebrow { margin: 20px 0 0; color: #e1c36e; font-size: 10px; font-weight: 900; letter-spacing: .2em; }
+.briefing h1, .siege-result h1 { margin: 7px 0 8px; }
+.goals { margin: 28px 0; padding: 17px; border: 1px solid #3b4d3d; border-radius: 13px; background: #17241c; }
+.goals b { font-size: 12px; color: #e5d391; }
+.goals p { margin: 13px 0 0; color: #c0cbbd; font-size: 12px; }
+.briefing .primary { margin-top: 6px; }
+.siege-clock { min-width: 48px; text-align: right; color: #f1d77e; font-weight: 800; font-variant-numeric: tabular-nums; }
+.siege-result { align-items: center; justify-content: center; text-align: center; }
+.result-icon { font-size: 66px; animation: result-pop .5s cubic-bezier(.2,1.5,.5,1) both; }
+.siege-result .eyebrow { margin-top: 20px; }
+.siege-result h1 { font-size: 34px; }
+.earned-stars { display: flex; gap: 8px; margin: 16px 0 10px; color: #596252; font-size: 46px; }
+.earned-stars span.earned { color: #f1cf68; animation: star-pop .45s calc(var(--i) * .16s) cubic-bezier(.2,1.5,.5,1) both; }
+.result-actions { display: flex; gap: 10px; width: 100%; margin-top: 34px; }
+.result-actions button { flex: 1; border: 1px solid #536347; border-radius: 12px; padding: 14px; font-weight: 800; background: #203328; color: #e9e0c6; }
+.result-actions .primary { background: linear-gradient(#eed27e,#d6ab50); color: #2a2417; }
+@keyframes star-pop { from { opacity: 0; transform: scale(.3) rotate(-25deg); } to { opacity: 1; transform: scale(1) rotate(0); } }
+@keyframes result-pop { from { opacity: 0; transform: translateY(15px) scale(.7); } to { opacity: 1; transform: translateY(0) scale(1); } }
