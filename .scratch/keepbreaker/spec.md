@@ -27,7 +27,7 @@ Logical grid 18 wide by 32 tall (tiles). Each player sees their own side at the 
 - 2:00 regular time, then 0:30 overtime with double energy. Always 2:30 total unless a keep falls.
 - Crowns: 1 per side tower destroyed. Destroying the keep gives 3 crowns and ends the match at once.
 - At time out, more crowns wins. Equal crowns is a draw.
-- Energy: start at 5, max 10, +1 every 2.5 s (every 1.25 s in overtime). Shown as a bar with fractional fill.
+- Energy: start at 5, max 10, +1 every 2 s (every 1 s in overtime). Shown as a bar with fractional fill.
 - Hand: 4 cards visible plus a "next" card. Playing a card sends it to the back of the cycle.
 - Deploy delay: 1 s (a translucent ghost shows where the unit will appear).
 
@@ -35,8 +35,8 @@ Logical grid 18 wide by 32 tall (tiles). Each player sees their own side at the 
 
 | Tower | HP | Range | Damage | Hit speed | Targets |
 |---|---|---|---|---|---|
-| Side tower | 1400 | 7 | 50 | 0.8 s | air + ground |
-| Keep | 2400 | 7 | 60 | 1.0 s | air + ground |
+| Side tower | 175 | 7 | 40 | 0.8 s | air + ground |
+| Keep | 2400 | 7 | 50 | 1.0 s | air + ground |
 
 ## Cards
 

@@ -8,6 +8,7 @@
     "dev": "pnpm build:client && wrangler dev --env dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "balance": "tsx scripts/balance.ts",
     "e2e": "tsx scripts/e2e.ts",
     "deploy": "pnpm build:client && wrangler deploy"
   },

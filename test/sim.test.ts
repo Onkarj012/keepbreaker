@@ -1,16 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { createMatch, deploy, enqueue, step } from '../src/shared/game'
+import { createMatch, deploy, enqueue, runRoomStep, step } from '../src/shared/game'
+import { createRoom } from '../src/shared/game'
 import type { GameInput } from '../src/shared/types'
+import { allowIntent, canAddMember, hasOpenSocket, mayBindIdentity } from '../src/worker/limits'
 
 const empty: GameInput[] = []
 
 describe('game rules', () => {
   it('regenerates energy at the regular and overtime rates', () => {
     const state = createMatch(['a', 'b'])
-    step(state, empty, 2.5)
+    step(state, empty, 2)
     expect(state.players.a.energy).toBe(6)
     state.time = 120
-    step(state, empty, 1.25)
+    step(state, empty, 1)
     expect(state.players.a.energy).toBe(7)
   })
 
@@ -57,10 +59,137 @@ describe('game rules', () => {
     expect(draw.result?.winner).toBe(null)
   })
 
-  it('keeps the champion and rotates the challenger after a win or draw', () => {
+  it('rotates a challenger win behind waiting players', () => {
     const state = createMatch(['a', 'b'])
-    expect(enqueue(['a', 'b', 'c'], state, 'a')).toEqual(['a', 'c', 'b'])
+    expect(enqueue(['a', 'b', 'c'], state, 'b')).toEqual(['b', 'c', 'a'])
+  })
+
+  it('keeps the champion on a draw and sends the challenger to the back', () => {
+    const state = createMatch(['a', 'b'])
     expect(enqueue(['a', 'b', 'c'], state, null)).toEqual(['a', 'c', 'b'])
+  })
+
+  it('keeps the winner at exactly three crowns when the keep falls', () => {
+    const state = createMatch(['a', 'b'])
+    state.players.a.crowns = 2
+    state.towers.find((tower) => tower.owner === 'b' && tower.kind === 'keep')!.hp = 0
+    step(state, empty, 0.05)
+    expect(state.players.a.crowns).toBe(3)
+  })
+
+  it('damages Arrow Towers over their 30 second lifetime', () => {
+    const state = createMatch(['a', 'b'])
+    state.players.a.hand.push('Arrow Tower')
+    deploy(state, 'a', 'Arrow Tower', 3.5, 23)
+    step(state, empty, 1)
+    expect(state.units[0]?.hp).toBeCloseTo(800 - 800 / 30)
+    step(state, empty, 29)
+    expect(state.units.some((unit) => unit.card === 'Arrow Tower')).toBe(false)
+  })
+
+  it('decrements an Arrow Tower cooldown once per tick', () => {
+    const state = createMatch(['a', 'b'])
+    state.units.push({ id: 1, owner: 'a', card: 'Arrow Tower', x: 3.5, y: 23, hp: 800, maxHp: 800, cooldown: 1, frozen: 0, lifetime: 30, air: false })
+    step(state, empty, 0.05)
+    expect(state.units[0]?.cooldown).toBeCloseTo(0.95)
+  })
+
+  it('freezes units and Arrow Towers so they cannot attack or move', () => {
+    const state = createMatch(['a', 'b'])
+    state.players.a.hand.push('Arrow Tower')
+    deploy(state, 'a', 'Arrow Tower', 3.5, 23)
+    step(state, empty, 1)
+    state.units[0]!.x = 9; state.units[0]!.y = 13
+    state.units[0]!.frozen = 2
+    state.units.push({ id: 99, owner: 'b', card: 'Squire', x: 9, y: 12, hp: 420, maxHp: 420, cooldown: 0, frozen: 2, lifetime: 0, air: false })
+    const hp = state.units[1]!.hp
+    step(state, empty, 0.05)
+    expect(state.units[1]!.hp).toBe(hp)
+    expect(state.units[1]!.y).toBe(12)
+  })
+
+  it('freezes enemy towers with Frost Nova', () => {
+    const state = createMatch(['a', 'b'])
+    state.players.a.hand.push('Frost Nova')
+    expect(deploy(state, 'a', 'Frost Nova', 9, 3)).toBe(true)
+    expect(state.towers.find((tower) => tower.id === 'b-keep')?.frozen).toBe(2)
+  })
+
+  it('stops a frozen tower from attacking during its frozen tick', () => {
+    const state = createMatch(['a', 'b'])
+    const tower = state.towers.find((item) => item.id === 'b-left')!
+    tower.frozen = 2
+    state.units.push({ id: 99, owner: 'a', card: 'Squire', x: 3.5, y: 13, hp: 420, maxHp: 420, cooldown: 0, frozen: 0, lifetime: 0, air: false })
+    step(state, empty, 0.05)
+    expect(state.units[0]?.hp).toBe(420)
+  })
+
+  it('lets Brute attack enemy Arrow Towers', () => {
+    const state = createMatch(['a', 'b'])
+    deploy(state, 'a', 'Shieldwall Brute', 9, 24)
+    step(state, empty, 1)
+    state.units.push({ id: 99, owner: 'b', card: 'Arrow Tower', x: 9, y: 25, hp: 800, maxHp: 800, cooldown: 0, frozen: 0, lifetime: 25, air: false })
+    step(state, empty, 0.05)
+    expect(state.units[1]!.hp).toBeLessThan(800)
+  })
+
+  it('does not move ground units through water outside bridges', () => {
+    const state = createMatch(['a', 'b'])
+    deploy(state, 'a', 'Squire', 9, 20)
+    for (let i = 0; i < 400; i++) {
+      step(state, empty, 0.05)
+      for (const unit of state.units.filter((item) => !item.air)) {
+        if (unit.y > 15 && unit.y < 17) expect([3.5, 14.5].some((bridge) => Math.abs(unit.x - bridge) <= 1)).toBe(true)
+      }
+    }
+  })
+
+  it('does not start countdown while disconnected queue entries are skipped', () => {
+    const room = createRoom('ABCD')
+    room.players = [{ id: 'a', name: 'A', token: 'ta' }, { id: 'b', name: 'B', token: 'tb' }, { id: 'c', name: 'C', token: 'tc' }]
+    room.queue = ['a', 'b', 'c']
+    room.presence = { a: false, b: true, c: true }
+    runRoomStep(room, 0.05)
+    expect(room.queue.slice(0, 2)).toEqual(['b', 'c'])
+  })
+
+  it('updates room scoreboard streaks after a win', () => {
+    const room = createRoom('ABCD')
+    room.players = [{ id: 'a', name: 'Ash', token: 'ta' }, { id: 'b', name: 'Briar', token: 'tb' }]
+    room.scoreboard = { a: { wins: 0, crowns: 0, streak: 0, bestStreak: 0 }, b: { wins: 0, crowns: 0, streak: 0, bestStreak: 0 } }
+    room.queue = ['a', 'b']
+    room.game = createMatch(['a', 'b'], { a: 'Ash', b: 'Briar' })
+    room.game.result = { winner: 'a', reason: 'keep' }
+    runRoomStep(room, 5)
+    expect(room.scoreboard.a).toMatchObject({ wins: 1, streak: 1, bestStreak: 1 })
+    expect(room.scoreboard.a.crowns).toBe(0)
+  })
+
+  it('rejects a second identity on one socket', () => {
+    expect(mayBindIdentity(undefined, 'a')).toBe(true)
+    expect(mayBindIdentity('a', 'b')).toBe(false)
+  })
+
+  it('caps rooms at 12 members', () => {
+    expect(canAddMember(11)).toBe(true)
+    expect(canAddMember(12)).toBe(false)
+  })
+
+  it('limits plays to four per second', () => {
+    let history: number[] = []
+    for (let i = 0; i < 4; i++) history = allowIntent(i * 10, history, 4)!
+    expect(allowIntent(50, history, 4)).toBeNull()
+  })
+
+  it('limits emotes to one per second', () => {
+    expect(allowIntent(50, [0], 1)).toBeNull()
+    expect(allowIntent(1001, [0], 1)).toEqual([1001])
+  })
+
+  it('keeps a reconnect alive when its old socket closes', () => {
+    const currentSockets = [{ id: 'a' }]
+    expect(hasOpenSocket(currentSockets, 'a')).toBe(true)
+    expect(hasOpenSocket([], 'a')).toBe(false)
   })
 
   it('forfeits a player after a 10 second disconnect', () => {
