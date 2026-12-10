@@ -1,0 +1,15 @@
+import type { CardName } from './types'
+
+export const ARENA = { width: 18, height: 32, riverTop: 15, riverBottom: 17, bridges: [3.5, 14.5] as const }
+export const STARTING_DECK: CardName[] = ['Shieldwall Brute', 'Squire', 'Goblin Mob', 'Longbow', 'Wyvern', 'Fireball', 'Frost Nova', 'Arrow Tower']
+export const CARDS = {
+  'Shieldwall Brute': { emoji: '🛡️', cost: 5, type: 'ground', hp: 1800, damage: 120, hit: 1.5, range: 1, speed: 0.8, targets: 'building' },
+  Squire: { emoji: '🗡️', cost: 2, type: 'ground', hp: 420, damage: 75, hit: 1.1, range: 1, speed: 1.2, targets: 'ground' },
+  'Goblin Mob': { emoji: '👺', cost: 3, type: 'ground', hp: 110, damage: 40, hit: 1, range: 0.8, speed: 1.6, targets: 'ground', count: 4 },
+  Longbow: { emoji: '🏹', cost: 3, type: 'ground', hp: 300, damage: 70, hit: 1.2, range: 5.5, speed: 1, targets: 'all' },
+  Wyvern: { emoji: '🐉', cost: 4, type: 'air', hp: 650, damage: 90, hit: 1.4, range: 2.5, speed: 1.2, targets: 'all' },
+  Fireball: { emoji: '🔥', cost: 4, type: 'spell', damage: 300, towerDamage: 100, radius: 2.5 },
+  'Frost Nova': { emoji: '❄️', cost: 3, type: 'spell', damage: 60, radius: 3, freeze: 2 },
+  'Arrow Tower': { emoji: '🗼', cost: 4, type: 'building', hp: 800, damage: 60, hit: 0.9, range: 6, lifetime: 30, targets: 'all' },
+} as const
+export const TICK_SECONDS = 0.05
