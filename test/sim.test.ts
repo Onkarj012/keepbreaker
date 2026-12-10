@@ -10,10 +10,10 @@ describe('game rules', () => {
   it('regenerates energy at the regular and overtime rates', () => {
     const state = createMatch(['a', 'b'])
     step(state, empty, 2)
-    expect(state.players.a.energy).toBe(6)
+    expect(state.players.a.energy).toBeCloseTo(6 + 1 / 9)
     state.time = 120
     step(state, empty, 1)
-    expect(state.players.a.energy).toBe(7)
+    expect(state.players.a.energy).toBeCloseTo(7 + 1 / 9)
   })
 
   it('rejects a card that costs more energy than the player has', () => {

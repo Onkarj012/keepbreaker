@@ -35,7 +35,7 @@ Logical grid 18 wide by 32 tall (tiles). Each player sees their own side at the 
 
 | Tower | HP | Range | Damage | Hit speed | Targets |
 |---|---|---|---|---|---|
-| Side tower | 175 | 7 | 40 | 0.8 s | air + ground |
+| Side tower | 600 | 7 | 40 | 0.8 s | air + ground |
 | Keep | 2400 | 7 | 50 | 1.0 s | air + ground |
 
 ## Cards

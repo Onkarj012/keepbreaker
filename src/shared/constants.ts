@@ -12,7 +12,7 @@ export const CARDS = {
   'Frost Nova': { emoji: '❄️', cost: 3, type: 'spell', damage: 60, radius: 3, freeze: 2 },
   'Arrow Tower': { emoji: '🗼', cost: 4, type: 'building', hp: 800, damage: 60, hit: 0.9, range: 6, lifetime: 30, targets: 'all' },
 } as const
-export const SIDE_TOWER_HP = 175
-export const REGULAR_ENERGY_SECONDS = 2
+export const SIDE_TOWER_HP = 600
+export const REGULAR_ENERGY_SECONDS = 1.8
 export const OVERTIME_ENERGY_SECONDS = 1
 export const TICK_SECONDS = 0.05
