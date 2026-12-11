@@ -75,10 +75,7 @@ function resolveCard(state: GameState, player: PlayerId, card: CardName, x: numb
 
 function walkablePosition(x: number, y: number, air: boolean): { x: number; y: number } {
   const point = { x: Math.max(GAME.groundInset, Math.min(ARENA.width - GAME.groundInset, x)), y: Math.max(GAME.groundInset, Math.min(ARENA.height - GAME.groundInset, y)) }
-  if (!air && point.y > ARENA.riverTop && point.y < ARENA.riverBottom) {
-    const bridge = ARENA.bridges.reduce((nearest, item) => Math.abs(point.x - item) < Math.abs(point.x - nearest) ? item : nearest)
-    point.x = Math.max(bridge - GAME.bridgeApproach, Math.min(bridge + GAME.bridgeApproach, point.x))
-  }
+  if (!air && point.y > ARENA.riverTop && point.y < ARENA.riverBottom && !ARENA.bridges.some((bridge) => Math.abs(point.x - bridge) <= GAME.bridgeHalfWidth)) point.y = point.y < (ARENA.riverTop + ARENA.riverBottom) / 2 ? ARENA.riverTop : ARENA.riverBottom
   return point
 }
 
@@ -134,7 +131,7 @@ export function step(state: GameState, inputs: GameInput[], dt: number): GameSta
     const def = CARDS[unit.card]
     if (!('range' in def)) continue
     if (def.type === 'building') continue
-    const enemies = state.units.filter((u) => u.owner !== unit.owner && unit.card !== 'Shieldwall Brute' && (def.targets === 'all' || !u.air))
+    const enemies = state.units.filter((u) => u.owner !== unit.owner && u.hp > 0 && unit.card !== 'Shieldwall Brute' && (def.targets === 'all' || !u.air))
     const buildingTargets = unit.card === 'Shieldwall Brute' ? state.units.filter((u) => u.owner !== unit.owner && u.card === 'Arrow Tower' && u.hp > 0) : []
     const target = [...enemies, ...buildingTargets].filter((u) => distance(unit.x, unit.y, u.x, u.y) <= GAME.sight).sort((a, b) => distance(unit.x, unit.y, a.x, a.y) - distance(unit.x, unit.y, b.x, b.y))[0]
     const enemyTower = state.towers.filter((t) => t.owner !== unit.owner && t.hp > 0).sort((a, b) => distance(unit.x, unit.y, a.x, a.y) - distance(unit.x, unit.y, b.x, b.y))[0]
@@ -162,7 +159,7 @@ export function step(state: GameState, inputs: GameInput[], dt: number): GameSta
   }
   for (const building of state.units.filter((u) => u.card === 'Arrow Tower' && u.hp > 0)) {
     if (frozenUnits.has(building.id)) continue
-    const target = state.units.find((u) => u.owner !== building.owner && distance(building.x, building.y, u.x, u.y) <= CARDS['Arrow Tower'].range)
+    const target = state.units.find((u) => u.owner !== building.owner && u.hp > 0 && distance(building.x, building.y, u.x, u.y) <= CARDS['Arrow Tower'].range)
     if (target && building.cooldown <= 0) { target.hp -= defDamage(building.card); building.cooldown = defHit(building.card); state.events.push({ kind: 'shot', attacker: building.owner, target: target.id, x: target.x, y: target.y, fromX: building.x, fromY: building.y, damage: defDamage(building.card), card: building.card }) }
   }
   for (const tower of state.towers) {
@@ -171,7 +168,7 @@ export function step(state: GameState, inputs: GameInput[], dt: number): GameSta
     if (wasFrozen) continue
     tower.cooldown = Math.max(0, tower.cooldown - elapsed)
     const stats = TOWERS[tower.kind]
-    const target = state.units.find((u) => u.owner !== tower.owner && distance(tower.x, tower.y, u.x, u.y) <= stats.range)
+    const target = state.units.find((u) => u.owner !== tower.owner && u.hp > 0 && distance(tower.x, tower.y, u.x, u.y) <= stats.range)
     if (target && tower.cooldown <= 0) { target.hp -= stats.damage; tower.cooldown = stats.hit; state.events.push({ kind: 'shot', attacker: tower.owner, target: target.id, x: target.x, y: target.y, fromX: tower.x, fromY: tower.y, damage: stats.damage }) }
   }
   const deaths = state.units.filter((unit) => unit.hp <= 0 && state.events.some((event) => ((event.kind === 'hit' || event.kind === 'shot') && event.target === unit.id) || (event.kind === 'spell' && event.targets.some((target) => target.id === unit.id)))).map((unit) => ({ kind: 'unitDied' as const, attacker: [...state.events].reverse().find((event) => (event.kind === 'hit' || event.kind === 'shot') && event.target === unit.id)?.attacker ?? state.events.find((event) => event.kind === 'spell' && event.targets.some((target) => target.id === unit.id))?.attacker ?? null, target: unit.id, card: unit.card, x: unit.x, y: unit.y }))
@@ -208,8 +205,12 @@ export function enqueue(queue: string[], game: GameState, winner: string | null,
 export function createRoom(code: string): RoomState { return { code, players: [], queue: [], game: null, countdown: 0, resultTime: 0, emotes: [], presence: {}, presenceSince: {}, scoreboard: {}, recordedResult: null } }
 export function runRoomStep(room: RoomState, dt: number): void {
   const memberIds = new Set(room.players.map((player) => player.id))
+  const now = Date.now()
   const connected = new Set(room.players.filter((player) => room.presence[player.id] !== false).map((player) => player.id))
-  room.queue = room.queue.filter((id) => memberIds.has(id) && connected.has(id))
+  const eligible = new Set(connected)
+  for (const player of room.players) if (now - (room.presenceSince[player.id] ?? 0) < GAME.forfeitSeconds * 1000) eligible.add(player.id)
+  room.queue = room.queue.filter((id) => memberIds.has(id) && eligible.has(id))
+  const nextPlayersConnected = (): boolean => room.queue.slice(0, 2).every((id) => connected.has(id))
   if (!room.game && room.queue.length === 0) { room.countdown = 0; return }
   if (room.game && !room.game.result) step(room.game, [], dt)
   if (room.game?.result) {
@@ -228,17 +229,17 @@ export function runRoomStep(room: RoomState, dt: number): void {
     }
     room.resultTime += dt
     if (room.resultTime >= GAME.resultSeconds) {
-      room.queue = enqueue(room.queue, room.game, room.game.result.winner, connected)
-      room.game = null; room.countdown = room.queue.length >= 2 ? GAME.countdownSeconds : 0; room.resultTime = 0
+      room.queue = enqueue(room.queue, room.game, room.game.result.winner, eligible)
+      room.game = null; room.countdown = room.queue.length >= 2 && nextPlayersConnected() ? GAME.countdownSeconds : 0; room.resultTime = 0
     }
   } else if (room.countdown > 0) {
-    room.countdown = Math.max(0, room.countdown - dt)
-    if (!room.countdown && room.queue.length >= 2) {
+    if (nextPlayersConnected()) room.countdown = Math.max(0, room.countdown - dt)
+    if (!room.countdown && room.queue.length >= 2 && nextPlayersConnected()) {
       const ids = [room.queue[0], room.queue[1]] as [string, string]
       const names = Object.fromEntries(room.players.map((p) => [p.id, p.name]))
       room.game = createMatch(ids, names); room.resultTime = 0; room.recordedResult = null
     }
-  } else if (!room.game && room.queue.length >= 2) room.countdown = GAME.countdownSeconds
+  } else if (!room.game && room.queue.length >= 2 && nextPlayersConnected()) room.countdown = GAME.countdownSeconds
   if (room.game) for (const id of room.game.playerOrder) if (connected.has(id) && !room.queue.includes(id)) room.queue.push(id)
   if (!room.game && room.queue.length < 2) room.countdown = 0
 }

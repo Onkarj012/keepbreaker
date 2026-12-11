@@ -5,7 +5,7 @@ import type { CardName, GameState, PlayerId } from '../src/shared/types'
 type Variant = 'aggressive' | 'defensive'
 type Pairing = readonly [Variant, Variant]
 type CardStat = { plays: number; damage: number }
-type Totals = { matches: number; draws: number; towers: number; keeps: number; length: number; cards: Map<CardName, CardStat> }
+type Totals = { matches: number; bottomWins: number; topWins: number; draws: number; towers: number; keeps: number; length: number; cards: Map<CardName, CardStat> }
 type Push = { lane: number; started: number; stage: 'support' | 'spell' }
 type Bot = { variant: Variant; nextPlay: number; push: Push | null; laneSwitch: number }
 
@@ -17,12 +17,12 @@ const random = (): number => { seed = seed * 16807 % 2147483647; return seed / 2
 
 for (const pairing of pairings) {
   const label = `${pairing[0]} v ${pairing[1]}`
-  const stats: Totals = { matches: 0, draws: 0, towers: 0, keeps: 0, length: 0, cards: new Map(STARTING_DECK.map((card) => [card, { plays: 0, damage: 0 }])) }
+  const stats: Totals = { matches: 0, bottomWins: 0, topWins: 0, draws: 0, towers: 0, keeps: 0, length: 0, cards: new Map(STARTING_DECK.map((card) => [card, { plays: 0, damage: 0 }])) }
   totals.set(label, stats)
-  for (let i = 0; i < matchesPerPairing; i++) runMatch(pairing, stats)
+  for (let i = 0; i < matchesPerPairing; i++) runMatch(pairing, stats, i % 2 === 1)
 }
 
-function runMatch(pairing: Pairing, totals: Totals): void {
+function runMatch(pairing: Pairing, totals: Totals, evaluateTopFirst: boolean): void {
   const state = createMatch(['a', 'b'])
   const bots: [Bot, Bot] = [
     { variant: pairing[0], nextPlay: 0, push: null, laneSwitch: 0 },
@@ -31,7 +31,9 @@ function runMatch(pairing: Pairing, totals: Totals): void {
 
   while (!state.result) {
     const inputs: { player: string; kind: 'play'; card: CardName; x: number; y: number }[] = []
-    for (const [side, id] of state.playerOrder.entries()) {
+    const order: readonly number[] = evaluateTopFirst ? [1, 0] : [0, 1]
+    for (const side of order) {
+      const id = state.playerOrder[side]
       const bot = bots[side]
       if (state.time < bot.nextPlay) continue
       const player = state.players[id]
@@ -78,6 +80,8 @@ function runMatch(pairing: Pairing, totals: Totals): void {
   }
 
   totals.matches++
+  if (state.result.winner === 'a') totals.bottomWins++
+  else if (state.result.winner === 'b') totals.topWins++
   totals.length += state.time
   totals.towers += 6 - state.towers.length
   totals.keeps += state.result.reason === 'keep' ? 1 : 0
@@ -184,9 +188,9 @@ function addAttackDamage(
   for (const attacker of attackers) stats.get(attacker.card)!.damage += damage / attackers.length
 }
 
-const combined: Totals = { matches: 0, draws: 0, towers: 0, keeps: 0, length: 0, cards: new Map(STARTING_DECK.map((card) => [card, { plays: 0, damage: 0 }])) }
+const combined: Totals = { matches: 0, bottomWins: 0, topWins: 0, draws: 0, towers: 0, keeps: 0, length: 0, cards: new Map(STARTING_DECK.map((card) => [card, { plays: 0, damage: 0 }])) }
 for (const [label, stats] of totals) {
-  combined.matches += stats.matches; combined.draws += stats.draws; combined.towers += stats.towers; combined.keeps += stats.keeps; combined.length += stats.length
+  combined.matches += stats.matches; combined.bottomWins += stats.bottomWins; combined.topWins += stats.topWins; combined.draws += stats.draws; combined.towers += stats.towers; combined.keeps += stats.keeps; combined.length += stats.length
   for (const [card, stat] of stats.cards) { const target = combined.cards.get(card)!; target.plays += stat.plays; target.damage += stat.damage }
   report(label, stats)
 }
@@ -194,6 +198,7 @@ report('combined', combined)
 
 function report(label: string, stats: Totals): void {
   console.log(`\n${label} (${stats.matches} matches)`)
+  console.log(`Wins by side: bottom ${stats.bottomWins}, top ${stats.topWins}, draw ${stats.draws}`)
   console.log(`Draws: ${(stats.draws / stats.matches * 100).toFixed(1)}%`)
   console.log(`Average towers fallen: ${(stats.towers / stats.matches).toFixed(2)}`)
   console.log(`Keep kills: ${(stats.keeps / stats.matches * 100).toFixed(1)}%`)

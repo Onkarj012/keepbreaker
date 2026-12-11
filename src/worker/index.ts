@@ -1,5 +1,5 @@
 import { createRoom, runRoomStep, step } from '../shared/game'
-import { CARDS, TICK_SECONDS } from '../shared/constants'
+import { CARDS, GAME, TICK_SECONDS } from '../shared/constants'
 import type { CardName, GameInput, RoomState } from '../shared/types'
 import { allowIntent, canAddMember, hasOpenSocket, mayBindIdentity } from './limits'
 
@@ -78,21 +78,23 @@ export class Room {
   }
 
   async message(socket: WebSocket, raw: string): Promise<void> {
-    let message: Record<string, unknown>
-    try { message = JSON.parse(raw) as Record<string, unknown> } catch { return }
-    if (message.type === 'join' && typeof message.name === 'string' && typeof message.token === 'string') {
+    let message: unknown
+    try { message = JSON.parse(raw) } catch { return }
+    if (typeof message !== 'object' || message === null || Array.isArray(message)) return
+    const data = message as Record<string, unknown>
+    if (data.type === 'join' && typeof data.name === 'string' && typeof data.token === 'string') {
       const bound = this.sockets.get(socket)
-      if (!mayBindIdentity(bound?.token, message.token)) { socket.close(1008, 'Socket already joined'); return }
+      if (!mayBindIdentity(bound?.token, data.token)) { socket.close(1008, 'Socket already joined'); return }
       const attempts = allowIntent(Date.now(), this.joinTimes.get(socket) ?? [], 4)
       if (!attempts) return
       this.joinTimes.set(socket, attempts)
-      const token = message.token
+      const token = data.token
       if (bound?.token === token) return
       let player = this.room.players.find((p) => p.token === token)
       if (!player) {
         if (!canAddMember(this.room.players.length)) { socket.close(1008, 'Room is full'); return }
         const id = crypto.randomUUID()
-        player = { id, token, name: message.name.slice(0, 16) || 'Player' }
+        player = { id, token, name: data.name.slice(0, 16) || 'Player' }
         this.room.players.push(player); this.room.queue.push(id)
         this.room.scoreboard[id] = { wins: 0, crowns: 0, streak: 0, bestStreak: 0 }
       }
@@ -110,16 +112,16 @@ export class Room {
     }
     const player = this.sockets.get(socket)
     if (!player) return
-    if (message.type === 'play' && typeof message.card === 'string' && message.card in CARDS && typeof message.x === 'number' && typeof message.y === 'number') {
+    if (data.type === 'play' && typeof data.card === 'string' && data.card in CARDS && typeof data.x === 'number' && typeof data.y === 'number') {
       const recent = allowIntent(Date.now(), this.playTimes.get(player.id) ?? [], 4)
       if (!recent || this.inputs.length >= 128) return
       this.playTimes.set(player.id, recent)
-      this.inputs.push({ kind: 'play', player: player.id, card: message.card as CardName, x: message.x, y: message.y })
-    } else if (message.type === 'emote' && typeof message.id === 'string' && EMOTES.has(message.id)) {
+      this.inputs.push({ kind: 'play', player: player.id, card: data.card as CardName, x: data.x, y: data.y })
+    } else if (data.type === 'emote' && typeof data.id === 'string' && EMOTES.has(data.id)) {
       const now = Date.now(), last = this.emoteTimes.get(player.id) ?? 0
       if (!allowIntent(now, [last], 1)) return
       this.emoteTimes.set(player.id, now)
-      this.room.emotes.push({ id: message.id, name: player.name, x: 9, y: 16, time: now })
+      this.room.emotes.push({ id: data.id, name: player.name, x: 9, y: 16, time: now })
       this.broadcast()
     }
   }
@@ -195,7 +197,7 @@ export class Room {
 
   nextIdleAlarm(): number {
     const expirations = Object.entries(this.room.presenceSince).map(([id, since]) => {
-      const grace = this.room.game && !this.room.game.result && this.room.game.playerOrder.includes(id) && this.room.game.disconnected[id] !== null ? since + 10_000 : Infinity
+      const grace = this.room.queue.includes(id) ? since + GAME.forfeitSeconds * 1000 : Infinity
       return Math.min(since + 120_000, grace)
     })
     return Math.min(...expirations, Infinity)

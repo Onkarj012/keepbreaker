@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createMatch, deploy, enqueue, runRoomStep, step } from '../src/shared/game'
 import { createRoom } from '../src/shared/game'
+import { resultMarkup } from '../src/client/ui'
 import type { GameInput } from '../src/shared/types'
 import { allowIntent, canAddMember, hasOpenSocket, mayBindIdentity } from '../src/worker/limits'
 import { Room as DurableRoom } from '../src/worker/index'
@@ -155,6 +156,31 @@ describe('game rules', () => {
     expect(room.queue.slice(0, 2)).toEqual(['b', 'c'])
   })
 
+  it('keeps a disconnected lobby player in their queue place for ten seconds', () => {
+    for (const phase of ['lobby', 'countdown', 'result'] as const) {
+      const room = createRoom('ABCD')
+      room.players = ['a', 'b', 'c'].map((id) => ({ id, name: id, token: id }))
+      room.queue = ['a', 'b', 'c']
+      room.presence = { a: true, b: false, c: true }
+      room.presenceSince = { b: Date.now() }
+      if (phase === 'countdown') room.countdown = 2
+      if (phase === 'result') { room.game = createMatch(['a', 'b']); room.game.result = { winner: 'a', reason: 'keep' } }
+      runRoomStep(room, 0.05)
+      expect(room.queue).toEqual(['a', 'b', 'c'])
+      room.presence.b = true
+      delete room.presenceSince.b
+      runRoomStep(room, 0.05)
+      expect(room.queue).toEqual(['a', 'b', 'c'])
+    }
+    const expired = createRoom('EFGH')
+    expired.players = ['a', 'b', 'c'].map((id) => ({ id, name: id, token: id }))
+    expired.queue = ['a', 'b', 'c']
+    expired.presence = { a: true, b: false, c: true }
+    expired.presenceSince = { b: Date.now() - 10_001 }
+    runRoomStep(expired, 0.05)
+    expect(expired.queue).toEqual(['a', 'c'])
+  })
+
   it('updates room scoreboard streaks after a win', () => {
     const room = createRoom('ABCD')
     room.players = [{ id: 'a', name: 'Ash', token: 'ta' }, { id: 'b', name: 'Briar', token: 'tb' }]
@@ -165,6 +191,21 @@ describe('game rules', () => {
     runRoomStep(room, 5)
     expect(room.scoreboard.a).toMatchObject({ wins: 1, streak: 1, bestStreak: 1 })
     expect(room.scoreboard.a.crowns).toBe(0)
+  })
+
+  it('shows the solo result queue state with the viewer on the left', () => {
+    const room = createRoom('ABCD')
+    room.players = [{ id: 'a', name: 'Ash', token: 'ta' }, { id: 'b', name: 'Briar', token: 'tb' }]
+    room.queue = ['b']
+    room.presence = { a: false, b: true }
+    const game = createMatch(['a', 'b'])
+    game.players.b.crowns = 2
+    game.players.a.crowns = 1
+    game.result = { winner: 'b', reason: 'keep' }
+    const html = resultMarkup(game, room, 'b')
+    expect(html).toContain('You 2 · 1 Them')
+    expect(html).toContain('Waiting for a challenger')
+    expect(html.indexOf('<span>You')).toBeLessThan(html.indexOf('<span>Them'))
   })
 
   it('rejects a second identity on one socket', () => {
@@ -192,6 +233,11 @@ describe('game rules', () => {
     const currentSockets = [{ id: 'a' }]
     expect(hasOpenSocket(currentSockets, 'a')).toBe(true)
     expect(hasOpenSocket([], 'a')).toBe(false)
+  })
+
+  it('ignores non-object JSON worker messages', async () => {
+    const room = new DurableRoom(fakeState(fakeStorage(createRoom('ABCD'))) as never, {} as never)
+    for (const raw of ['null', '[]', '"hello"', '42', 'true']) await expect(room.message({} as WebSocket, raw)).resolves.toBeUndefined()
   })
 
   it('forfeits a player after a 10 second disconnect', () => {
@@ -238,6 +284,57 @@ describe('game rules', () => {
     for (const unit of state.units) {
       expect(unit.y < 15 || unit.y > 17 || [3.5, 14.5].some((bridge) => Math.abs(unit.x - bridge) <= 1)).toBe(true)
     }
+  })
+
+  it('ignores dead units when selecting unit, Arrow Tower, and tower targets', () => {
+    const state = createMatch(['a', 'b'])
+    state.units.push(
+      { id: 1, owner: 'a', card: 'Squire', x: 3.5, y: 20, hp: 420, maxHp: 420, cooldown: 0, frozen: 0, lifetime: 0, air: false },
+      { id: 2, owner: 'b', card: 'Squire', x: 3.5, y: 19.8, hp: 0, maxHp: 420, cooldown: 0, frozen: 0, lifetime: 0, air: false },
+      { id: 3, owner: 'b', card: 'Squire', x: 3.5, y: 21.2, hp: 420, maxHp: 420, cooldown: 0, frozen: 0, lifetime: 0, air: false },
+      { id: 4, owner: 'a', card: 'Arrow Tower', x: 3.5, y: 21, hp: 800, maxHp: 800, cooldown: 0, frozen: 0, lifetime: 30, air: false },
+    )
+    const liveHp = state.units.find((unit) => unit.id === 3)!.hp
+    step(state, empty, 0.05)
+    expect(state.events.some((event) => (event.kind === 'hit' || event.kind === 'shot') && event.target === 2)).toBe(false)
+    expect(state.units.find((unit) => unit.id === 3)!.hp).toBeLessThan(liveHp)
+    expect(state.units.some((unit) => unit.id === 2)).toBe(false)
+  })
+
+  it('routes ground units to a bridge from either side without snapping sideways', () => {
+    for (const { owner, y } of [{ owner: 'a', y: 17.1 }, { owner: 'b', y: 14.9 }]) {
+      const state = createMatch(['a', 'b'])
+      state.units.push({ id: 1, owner, card: 'Squire', x: 9, y, hp: 420, maxHp: 420, cooldown: 0, frozen: 0, lifetime: 0, air: false })
+      let previousX = 9
+      for (let tick = 0; tick < 300; tick++) {
+        step(state, empty, 0.05)
+        const attacker = state.units.find((unit) => unit.id === 1)
+        if (!attacker) break
+        expect(Math.abs(attacker.x - previousX)).toBeLessThanOrEqual(0.061)
+        previousX = attacker.x
+      }
+      const attacker = state.units.find((unit) => unit.id === 1)
+      expect(attacker && (owner === 'a' ? attacker.y < 15 : attacker.y > 17)).toBe(true)
+    }
+  })
+
+  it('keeps tower health mirrored when both sides play the same cards on the same ticks', () => {
+    const state = createMatch(['bottom', 'top'])
+    state.units.push(
+      { id: 1, owner: 'bottom', card: 'Longbow', x: 3.5, y: 11, hp: 300, maxHp: 300, cooldown: 0, frozen: 0, lifetime: 0, air: false },
+      { id: 2, owner: 'top', card: 'Longbow', x: 3.5, y: 21, hp: 300, maxHp: 300, cooldown: 0, frozen: 0, lifetime: 0, air: false },
+    )
+    for (let tick = 0; tick < 300; tick++) {
+      const inputs: GameInput[] = tick === 0 ? [
+        { kind: 'play', player: 'bottom', card: 'Squire', x: 9, y: 24 },
+        { kind: 'play', player: 'top', card: 'Squire', x: 9, y: 8 },
+      ] : []
+      step(state, inputs, 0.05)
+    }
+    for (const lane of ['left', 'right'] as const) {
+      expect(state.towers.find((tower) => tower.id === `bottom-${lane}`)?.hp ?? 0).toBeCloseTo(state.towers.find((tower) => tower.id === `top-${lane}`)?.hp ?? 0, 5)
+    }
+    expect(state.towers.find((tower) => tower.id === 'bottom-keep')!.hp).toBeCloseTo(state.towers.find((tower) => tower.id === 'top-keep')!.hp, 5)
   })
 
   it('does not put a disconnected loser back in the next queue', () => {

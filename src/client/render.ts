@@ -5,9 +5,22 @@ import type { CardName, CombatEvent, GameState } from '../shared/types'
 export type Ghost = { x: number; y: number; visible: boolean }
 export type VisualEffect = { kind: 'damage' | 'flash' | 'arrow' | 'burst' | 'ice' | 'fireball'; x: number; y: number; born: number; text?: string; fromX?: number; fromY?: number }
 
+export function arenaTransform(width: number, height: number): { scale: number; offsetX: number; offsetY: number } {
+  const scale = Math.min(width / ARENA.width, height / ARENA.height)
+  return { scale, offsetX: (width - ARENA.width * scale) / 2, offsetY: (height - ARENA.height * scale) / 2 }
+}
+
+export function resizeCanvas(canvas: HTMLCanvasElement): void {
+  const rect = canvas.getBoundingClientRect()
+  const ratio = window.devicePixelRatio || 1
+  const width = Math.round(rect.width * ratio), height = Math.round(rect.height * ratio)
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height }
+}
+
 export function arenaPoint(canvas: HTMLCanvasElement, clientX: number, clientY: number): { x: number; y: number } {
   const rect = canvas.getBoundingClientRect()
-  return { x: (clientX - rect.left) / rect.width * ARENA.width, y: (clientY - rect.top) / rect.height * ARENA.height }
+  const { scale, offsetX, offsetY } = arenaTransform(rect.width, rect.height)
+  return { x: (clientX - rect.left - offsetX) / scale, y: (clientY - rect.top - offsetY) / scale }
 }
 
 export function effectsFromEvents(events: CombatEvent[]): VisualEffect[] {
@@ -25,11 +38,12 @@ export function effectsFromEvents(events: CombatEvent[]): VisualEffect[] {
   return effects
 }
 
-export function drawArena(canvas: HTMLCanvasElement, game: GameState | null, flip: boolean, active: boolean, selected: CardName | null, ghost: Ghost, effects: VisualEffect[], liveRoom: { game: GameState | null; playerId: string | null }): void {
+export function drawArena(canvas: HTMLCanvasElement, game: GameState | null, flip: boolean, active: boolean, selected: CardName | null, ghost: Ghost, effects: VisualEffect[], liveRoom: { game: GameState | null; playerId: string | null }): { tileScaleX: number; tileScaleY: number } {
   const ctx = canvas.getContext('2d')!
   const width = canvas.width, height = canvas.height
-  const sx = width / ARENA.width, sy = height / ARENA.height
-  ctx.clearRect(0, 0, width, height); ctx.save(); ctx.scale(sx, sy)
+  const { scale, offsetX, offsetY } = arenaTransform(width, height)
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, width, height); ctx.fillStyle = '#26352a'; ctx.fillRect(0, 0, width, height)
+  ctx.save(); ctx.setTransform(scale, 0, 0, scale, offsetX, offsetY)
   const gradient = ctx.createLinearGradient(0, 0, 0, ARENA.height)
   gradient.addColorStop(0, '#526c51'); gradient.addColorStop(.5, '#637b58'); gradient.addColorStop(1, '#495f48')
   ctx.fillStyle = gradient; ctx.fillRect(0, 0, ARENA.width, ARENA.height)
@@ -102,4 +116,5 @@ export function drawArena(canvas: HTMLCanvasElement, game: GameState | null, fli
     }
   }
   ctx.globalAlpha = 1; ctx.restore()
+  return { tileScaleX: scale, tileScaleY: scale }
 }

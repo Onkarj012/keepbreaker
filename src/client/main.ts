@@ -3,12 +3,12 @@ import { canDeploy } from '../shared/game'
 import type { CardName, RoomState } from '../shared/types'
 import { isMuted, playSound, toggleMute, unlockAudio } from './audio'
 import { openRoomSocket, sendEmote, type RoomMessage } from './net'
-import { arenaPoint, drawArena, effectsFromEvents, type Ghost, type VisualEffect } from './render'
+import { arenaPoint, drawArena, effectsFromEvents, resizeCanvas, type Ghost, type VisualEffect } from './render'
 import { clock, escapeHtml, renderEmotes, resultMarkup, toast } from './ui'
 import './style.css'
 
 const app = document.querySelector<HTMLDivElement>('#app')!
-declare global { interface Window { __keepbreakerRender?: { towers: number; units: number; tick: number; frames: number; events: string[] }; __keepbreakerDisconnect?: () => void } }
+declare global { interface Window { __keepbreakerRender?: { towers: number; units: number; tick: number; frames: number; events: string[]; tileScaleX: number; tileScaleY: number }; __keepbreakerDisconnect?: () => void } }
 declare global { interface ImportMeta { readonly env: { readonly DEV: boolean; readonly MODE: string } } }
 const pathCode = location.pathname.match(/^\/r\/([A-Z0-9]{4})/i)?.[1]?.toUpperCase()
 const tokenKey = 'keepbreaker-token'
@@ -37,6 +37,7 @@ let lastCountdown = 0
 let lastEventTick = -1
 let wasResult = false
 let renderFrames = 0
+let resizeObserver: ResizeObserver | null = null
 let lobbyExpanded = false
 let emotesOpen = false
 const fast = new URLSearchParams(location.search).get('fast') === '1'
@@ -113,11 +114,11 @@ function onRoomMessage(connection: WebSocket, message: RoomMessage): void {
       lastEventTick = room.game.tick
     }
     if (!previousRoom?.game?.overtime && room.game.overtime) { overtimeUntil = performance.now() + 2200; playSound('overtime') }
-    if (!lastCountdown && room.countdown > 0) playSound('countdown')
-    if (room.countdown > 0 && Math.ceil(room.countdown) < lastCountdown) playSound('countdown')
     if (!wasResult && room.game.result) playSound(room.game.result.winner === playerId ? 'victory' : room.game.result.winner ? 'defeat' : 'countdown')
     wasResult = Boolean(room.game.result)
   } else wasResult = false
+  if (!lastCountdown && room.countdown > 0) playSound('countdown')
+  if (room.countdown > 0 && Math.ceil(room.countdown) < lastCountdown) playSound('countdown')
   lastCountdown = Math.ceil(room.countdown)
   effects = effects.filter((effect) => performance.now() - effect.born < 1000)
   paintUI()
@@ -141,8 +142,13 @@ function renderRoom(): void {
   app.querySelector('#mute')!.addEventListener('click', () => { unlockAudio(); toggleMute(); updateMute() })
   app.querySelector('#emote-toggle')!.addEventListener('click', () => { emotesOpen = !emotesOpen; app.querySelector('#emote-menu')!.classList.toggle('open', emotesOpen) })
   app.querySelectorAll('.emote-bar button').forEach((button) => button.addEventListener('click', () => { sendEmote(socket, button.textContent ?? ''); emotesOpen = false; app.querySelector('#emote-menu')!.classList.remove('open') }))
-  app.querySelector('#lobby')!.addEventListener('click', () => { lobbyExpanded = !lobbyExpanded; app.querySelector('#lobby')!.classList.toggle('expanded', lobbyExpanded) })
+  app.querySelector('#lobby')!.addEventListener('click', () => { lobbyExpanded = !lobbyExpanded; paintUI() })
   const canvas = app.querySelector<HTMLCanvasElement>('#board')!
+  resizeCanvas(canvas)
+  resizeObserver?.disconnect()
+  resizeObserver = new ResizeObserver(() => resizeCanvas(canvas))
+  resizeObserver.observe(canvas)
+  window.addEventListener('resize', onWindowResize)
   canvas.addEventListener('pointermove', (event) => { if (dragCard) updateGhost(canvas, event.clientX, event.clientY, true) })
   canvas.addEventListener('pointerleave', () => { if (!dragCard) ghost.visible = false })
   canvas.addEventListener('pointerdown', (event) => {
@@ -153,6 +159,7 @@ function renderRoom(): void {
   app.addEventListener('pointerdown', onCardPointerDown)
   document.addEventListener('pointermove', onDocumentPointerMove)
   document.addEventListener('pointerup', onDocumentPointerUp, { once: false })
+  document.addEventListener('pointercancel', onDocumentPointerCancel)
   paintUI()
   updateMute()
 }
@@ -185,6 +192,17 @@ function onDocumentPointerUp(event: PointerEvent): void {
   else { dragCard = null; ghost.visible = false; if (dragMoved) selected = null; dragMoved = false; paintUI() }
 }
 
+function onDocumentPointerCancel(): void {
+  if (!dragCard) return
+  selected = null; dragCard = null; dragMoved = false; ghost.visible = false
+  paintUI()
+}
+
+function onWindowResize(): void {
+  const canvas = app.querySelector<HTMLCanvasElement>('#board')
+  if (canvas) resizeCanvas(canvas)
+}
+
 function updateGhost(canvas: HTMLCanvasElement, x: number, y: number, lift: boolean): void {
   const point = arenaPoint(canvas, x, y)
   const side = room?.game?.playerOrder.indexOf(playerId ?? '') ?? 0
@@ -202,11 +220,14 @@ function tryDeploy(canvas: HTMLCanvasElement, clientX: number, clientY: number, 
   if (fromDrag) world.y += side === 1 ? 1.5 : -1.5
   if (!canDeploy(room.game, playerId, card, world.x, world.y)) {
     toast(app, room.game.players[playerId].energy < CARDS[card].cost ? 'Not enough energy' : 'Deploy on your side')
-    if (fromDrag) { dragCard = null; ghost.visible = false }
+    if (fromDrag) { dragCard = null; dragMoved = false; ghost.visible = false }
     return
   }
+  if (!socket || socket.readyState !== WebSocket.OPEN) { toast(app, 'Reconnecting…'); if (fromDrag) { dragCard = null; dragMoved = false; ghost.visible = false }; return }
   unlockAudio(); playSound('deploy')
-  socket?.send(JSON.stringify({ type: 'play', card, ...world }))
+  try { socket.send(JSON.stringify({ type: 'play', card, ...world })) } catch {
+    toast(app, 'Reconnecting…'); selected = null; dragCard = null; dragMoved = false; ghost.visible = false; paintUI(); return
+  }
   selected = null; dragCard = null; ghost.visible = false; paintUI()
 }
 
@@ -244,9 +265,10 @@ function paintUI(): void {
   const nextMarkup = `<span>Next</span><b>${CARDS[next].emoji} ${next}</b>${selected ? '<small>Drag to deploy or tap the arena</small>' : ''}`
   if (nextMarkup !== lastNext) { app.querySelector('#next')!.innerHTML = nextMarkup; lastNext = nextMarkup }
   const queue = room.queue.filter((id) => room!.presence[id] !== false)
-  const lobbyMarkup = `<strong>ROOM ${escapeHtml(currentCode)}</strong><span id="connection">${me ? `You: ${escapeHtml(me.name)}` : 'Connecting…'}</span><ol>${queue.map((id, i) => { const participant = room!.players.find((p) => p.id === id); const score = room!.scoreboard[id]; return `<li>${i + 1}. ${escapeHtml(participant?.name ?? 'Player')} ${id === playerId ? '(you)' : ''}${score ? ` · ${score.wins}W ${score.crowns}♛ · streak ${score.streak}/${score.bestStreak}` : ''}</li>` }).join('')}</ol><small>${active ? 'You are playing' : game ? 'Spectating live match' : room!.countdown > 0 ? 'Match starting…' : 'Waiting for a challenger'}</small>`
+  const lobbyMarkup = `<strong>ROOM ${escapeHtml(currentCode)}</strong><span id="connection">${me ? `You: ${escapeHtml(me.name)}` : 'Connecting…'}</span><span class="lobby-summary">${room.players.length} in room · scores <b>▾</b></span><ol>${queue.map((id, i) => { const participant = room!.players.find((p) => p.id === id); const score = room!.scoreboard[id]; return `<li>${i + 1}. ${escapeHtml(participant?.name ?? 'Player')} ${id === playerId ? '(you)' : ''}${score ? ` · ${score.wins}W ${score.crowns}♛ · streak ${score.streak}/${score.bestStreak}` : ''}</li>` }).join('')}</ol><small>${active ? 'You are playing' : game ? 'Spectating live match' : room!.countdown > 0 ? 'Match starting…' : 'Waiting for a challenger'}</small>`
   if (lobbyMarkup !== lastLobby) { app.querySelector('#lobby')!.innerHTML = lobbyMarkup; lastLobby = lobbyMarkup }
-  app.querySelector('#lobby')!.classList.toggle('compact', Boolean(game) && !lobbyExpanded)
+  app.querySelector('#lobby')!.classList.toggle('compact', !lobbyExpanded)
+  app.querySelector('#lobby')!.classList.toggle('expanded', lobbyExpanded)
   app.querySelector('#lobby')!.classList.toggle('counting', room.countdown > 0)
   renderEmotes(app, room)
 }
@@ -272,10 +294,10 @@ function drawFrame(): void {
     if (!banner.id) { banner.id = 'overtime-banner'; banner.className = 'overtime'; app.querySelector('.arena')?.appendChild(banner) }
     banner.textContent = performance.now() < overtimeUntil ? 'OVERTIME · 2× ENERGY' : ''
     banner.hidden = performance.now() >= overtimeUntil
-    drawArena(canvas, game, flip, active, selected, ghost, effects, { game: room?.game ?? null, playerId })
+    const { tileScaleX, tileScaleY } = drawArena(canvas, game, flip, active, selected, ghost, effects, { game: room?.game ?? null, playerId })
     const localDev = ['localhost', '127.0.0.1'].includes(location.hostname)
     if (import.meta.env.MODE === 'development' || (fast && localDev)) {
-      window.__keepbreakerRender = { towers: game?.towers.length ?? 0, units: game?.units.length ?? 0, tick: game?.tick ?? -1, frames: ++renderFrames, events: room?.game?.events.map((event) => event.kind) ?? [] }
+      window.__keepbreakerRender = { towers: game?.towers.length ?? 0, units: game?.units.length ?? 0, tick: game?.tick ?? -1, frames: ++renderFrames, events: room?.game?.events.map((event) => event.kind) ?? [], tileScaleX, tileScaleY }
       window.__keepbreakerDisconnect = () => socket?.close()
     }
     effects = effects.filter((effect) => performance.now() - effect.born < 1000)
@@ -293,12 +315,16 @@ function interpolatedGame(game: RoomState['game']): RoomState['game'] {
 
 function cleanRoom(): void {
   stopLoop()
+  resizeObserver?.disconnect(); resizeObserver = null
+  window.removeEventListener('resize', onWindowResize)
   app.removeEventListener('pointerdown', onCardPointerDown)
   document.removeEventListener('pointermove', onDocumentPointerMove)
   document.removeEventListener('pointerup', onDocumentPointerUp)
+  document.removeEventListener('pointercancel', onDocumentPointerCancel)
   if (socket) { socket.onclose = null; socket.close(); socket = null }
   if (reconnectTimer) clearTimeout(reconnectTimer)
-  room = null; previousRoom = null; playerId = null; selected = null; dragCard = null; ghost.visible = false
+  room = null; previousRoom = null; playerId = null; selected = null; dragCard = null; dragMoved = false; ghost.visible = false
+  overtimeUntil = 0; shakeUntil = 0; lastEventTick = -1; lastCountdown = 0; wasResult = false; effects = []; lobbyExpanded = false; emotesOpen = false
 }
 
 if (pathCode) { joinOnly = true; landing() } else landing()

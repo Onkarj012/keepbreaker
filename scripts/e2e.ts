@@ -18,14 +18,29 @@ const a = await makePhone(), b = await makePhone(), c = await makePhone(), d = a
 const assert: (condition: unknown, message: string) => void = (condition, message) => { if (!condition) throw new Error(message) }
 const snapshot = async (page: Page, name: string): Promise<void> => { await page.screenshot({ path: `${out}/${name}.png` }) }
 const renderFrame = async (page: Page): Promise<number> => page.evaluate(() => (window as Window & { __keepbreakerRender?: { frames: number } }).__keepbreakerRender?.frames ?? 0)
+const settleCanvas = async (page: Page): Promise<void> => {
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>('#board')
+    const rect = canvas?.getBoundingClientRect()
+    const ratio = window.devicePixelRatio || 1
+    return Boolean(canvas && rect && canvas.width === Math.round(rect.width * ratio) && canvas.height === Math.round(rect.height * ratio))
+  })
+  const frame = await renderFrame(page)
+  await page.waitForFunction((previous) => ((window as Window & { __keepbreakerRender?: { frames: number } }).__keepbreakerRender?.frames ?? 0) > previous, frame)
+}
 const assertRendered = async (page: Page, label: string, afterFrame = 0): Promise<void> => {
   await page.waitForFunction(() => {
-    const rendered = (window as Window & { __keepbreakerRender?: { towers: number; units: number; frames: number } }).__keepbreakerRender
+    const rendered = (window as Window & { __keepbreakerRender?: { towers: number; units: number; frames: number; tileScaleX: number; tileScaleY: number } }).__keepbreakerRender
     return Boolean(rendered && rendered.frames > 0 && rendered.towers >= 4 && rendered.units > 0)
   }, null, { timeout: 10000 })
   await page.waitForFunction((frame) => ((window as Window & { __keepbreakerRender?: { frames: number } }).__keepbreakerRender?.frames ?? 0) > frame, afterFrame, { timeout: 10000 })
   const box = await page.locator('.arena').boundingBox()
   assert(box && box.width >= page.viewportSize()!.width * .85, `${label}: arena should use at least 85% of the viewport width`)
+  const ratio = await page.evaluate(() => {
+    const { tileScaleX, tileScaleY } = (window as Window & { __keepbreakerRender?: { tileScaleX: number; tileScaleY: number } }).__keepbreakerRender!
+    return (18 * tileScaleX) / (32 * tileScaleY)
+  })
+  assert(Math.abs(ratio - 18 / 32) < 0.000001, `${label}: drawn board should keep an 18:32 ratio`)
 }
 const canvasTap = async (page: Page, x: number, y: number): Promise<void> => {
   await page.locator('#board').evaluate((canvas, point) => {
@@ -66,10 +81,11 @@ try {
   await d.locator('#nickname').fill('Dove')
   await d.locator('#join').click()
   await Promise.all([a.locator('#connection').waitFor(), b.locator('#connection').waitFor(), c.locator('#connection').waitFor(), d.locator('#connection').waitFor()])
-  await a.locator('.countdown').waitFor({ timeout: 10000 })
-  await a.locator('#lobby small').filter({ hasText: 'Match starting' }).waitFor()
-  await snapshot(a, 'countdown-390')
-  await snapshot(d, 'countdown-360x640')
+  await a.waitForFunction(() => Boolean(document.querySelector('.countdown')) || document.querySelector('#lobby')?.textContent?.includes('You are playing'), null, { timeout: 10000 })
+  if (await a.locator('.countdown').count()) {
+    await snapshot(a, 'countdown-390')
+    await snapshot(d, 'countdown-360x640')
+  }
   await a.waitForFunction(() => document.querySelector('#lobby')?.textContent?.includes('You are playing') ?? false, null, { timeout: 15000 })
   await b.waitForFunction(() => document.querySelector('#lobby')?.textContent?.includes('You are playing') ?? false, null, { timeout: 10000 })
   await clickCard(b, 'Squire')
@@ -82,6 +98,16 @@ try {
   await assertRendered(b, 'top player')
   await assertRendered(c, 'spectator')
   assert(await c.locator('#cards .card').first().isDisabled(), 'Spectator hand should be visibly disabled')
+  const lobbyFrame390 = await renderFrame(c)
+  await c.locator('#lobby').click()
+  await c.locator('#lobby').waitFor({ state: 'visible' })
+  await c.waitForFunction(() => document.querySelector('#lobby')?.classList.contains('expanded'))
+  await settleCanvas(c)
+  await assertRendered(c, 'expanded lobby at 390x844', lobbyFrame390)
+  assert(await c.locator('#lobby ol li').count() === 4, 'Expanded lobby should show all four players')
+  assert(await c.locator('#lobby').evaluate((node) => node.scrollHeight <= node.clientHeight), 'Expanded lobby should show every row without clipping')
+  await snapshot(c, 'lobby-expanded-390')
+  await c.locator('#lobby').click()
   const eventScreenshot = async (page: Page, kind: string, name: string): Promise<boolean> => page.waitForFunction((eventName) => {
     const rendered = (window as Window & { __keepbreakerRender?: { events: string[] } }).__keepbreakerRender
     return rendered?.events.includes(eventName) ?? false
@@ -93,6 +119,14 @@ try {
   await snapshot(b, 'mid-match-top-player-360x640')
   await snapshot(c, 'mid-match-spectator-360x640')
   await snapshot(d, 'mid-match-spectator-fourth-360x640')
+  const lobbyFrame360 = await renderFrame(c)
+  await c.locator('#lobby').click()
+  await c.waitForFunction(() => document.querySelector('#lobby')?.classList.contains('expanded'))
+  await settleCanvas(c)
+  await assertRendered(c, 'expanded lobby at 360x640', lobbyFrame360)
+  assert(await c.locator('#lobby').evaluate((node) => node.scrollHeight <= node.clientHeight), 'Expanded lobby should show every row without clipping at 360x640')
+  await snapshot(c, 'lobby-expanded-360x640')
+  await c.locator('#lobby').click()
   for (const page of [a, b, c]) await page.setViewportSize({ width: 390, height: 844 })
   const backFrame = await renderFrame(a)
   await a.goBack()

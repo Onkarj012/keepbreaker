@@ -12,5 +12,6 @@ export function openRoomSocket(code: string, name: string, token: string, onMess
 }
 
 export function sendEmote(socket: WebSocket | null, id: string): void {
-  socket?.send(JSON.stringify({ type: 'emote', id }))
+  if (!socket || socket.readyState !== WebSocket.OPEN) return
+  try { socket.send(JSON.stringify({ type: 'emote', id })) } catch { return }
 }
